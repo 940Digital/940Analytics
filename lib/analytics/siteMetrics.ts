@@ -12,7 +12,7 @@
  * copy that is not made to the other fails that repo's test run.
  */
 
-export const SITE_METRICS_VERSION = 3;
+export const SITE_METRICS_VERSION = 4;
 
 /* ------------------------------------------------------------------ */
 /* Inputs                                                              */
@@ -32,6 +32,10 @@ export interface MetricSession {
   landing_page?: string | null;
   city?: string | null;
   region?: string | null;
+  /** Two-letter country from the visitor's IP. */
+  country?: string | null;
+  /** The browser's own IANA time zone (Intl), e.g. America/Chicago. */
+  timezone?: string | null;
 }
 
 export interface MetricEvent {
@@ -156,12 +160,142 @@ const NO_INTERACTION_SECONDS = 45;
 /** Idle visits to the same page this close together came from one link being fetched by several servers. */
 const BURST_SECONDS = 2;
 
-export type LikelyBotReason = "user agent" | "data center" | "same-second burst";
+/* ---- Outdated Chrome ---------------------------------------------- */
+
+/**
+ * Chrome updates itself every four weeks, so a real visitor runs a version
+ * from the last few months. Scripted browsers ship one Chrome and keep it:
+ * the fake ChatGPT, Claude, Gemini and Perplexity referrals on Roofing
+ * Reformation (Nov 2026) all ran Chrome 136 to 139 while real visitors ran
+ * 156 to 158. A visit this many versions behind current is treated as a bot.
+ */
+export const CHROME_MAX_VERSIONS_BEHIND = 12;
+
+/**
+ * A visit longer than this is left alone by the outdated Chrome and time zone
+ * checks. The scripted visits they target leave within about three minutes;
+ * a long read is more likely a person on a phone that stopped getting
+ * updates, or on a VPN.
+ */
+const LONG_READ_SECONDS = 600;
+
+/** Chrome 136 shipped 2025-04-29; a new major every 28 days since. */
+const CHROME_ANCHOR = { version: 136, at: Date.UTC(2025, 3, 29) };
+const CHROME_CYCLE_MS = 28 * 86400000;
+const DAY_MS = 86400000;
+
+/**
+ * Chromium browsers whose version number lags Chrome's on purpose, plus
+ * in-app browsers (Facebook, Instagram and other Android WebViews), which are
+ * real people and must never be judged by version.
+ */
+const CHROME_VERSION_EXEMPT = /; wv\)|samsungbrowser|yabrowser|ucbrowser|huaweibrowser|miuibrowser|electron|fban|fbav|fb_iab|instagram|snapchat|tiktok|musical_ly/i;
+
+/** Chromium major version of a desktop or Android browser, or null when it should not be judged. */
+export function chromeMajor(ua: string | null | undefined): number | null {
+  if (!ua || CHROME_VERSION_EXEMPT.test(ua)) return null;
+  const m = /\bChrome\/(\d+)\./.exec(ua);
+  return m ? Number(m[1]) : null;
+}
+
+/** The newest Chrome major expected on a date, from the release cadence. */
+export function expectedChromeMajor(at: number): number {
+  return CHROME_ANCHOR.version + Math.floor((at - CHROME_ANCHOR.at) / CHROME_CYCLE_MS);
+}
+
+/**
+ * Current Chrome for each visit: the cadence estimate, but never above the
+ * newest version actually seen within two weeks of it, so a slipped release
+ * cannot make real visitors look old. With little data the bar drops, which
+ * only flags less.
+ */
+function chromeCurrentFor(sessions: MetricSession[]): (s: MetricSession) => number | null {
+  const newestByDay = new Map<number, number>();
+  for (const s of sessions) {
+    const v = chromeMajor(s.user_agent);
+    if (v === null) continue;
+    const day = Math.floor(new Date(s.session_start).getTime() / DAY_MS);
+    newestByDay.set(day, Math.max(newestByDay.get(day) ?? 0, v));
+  }
+  return (s) => {
+    const t = new Date(s.session_start).getTime();
+    const day = Math.floor(t / DAY_MS);
+    let seen = 0;
+    for (let d = day - 14; d <= day + 14; d++) seen = Math.max(seen, newestByDay.get(d) ?? 0);
+    return seen ? Math.min(seen, expectedChromeMajor(t)) : null;
+  };
+}
+
+/* ---- Time zone that does not fit the location ---------------------- */
+
+const ZONES_BY_US_STATE: Record<string, string[]> = (() => {
+  const E = "America/New_York", C = "America/Chicago", M = "America/Denver", P = "America/Los_Angeles";
+  const z: Record<string, string[]> = {
+    AL: [C], AK: ["America/Anchorage", "America/Adak"], AZ: ["America/Phoenix", M], AR: [C], CA: [P], CO: [M], CT: [E],
+    DE: [E], DC: [E], FL: [E, C], GA: [E], HI: ["Pacific/Honolulu"], ID: [M, P], IL: [C], IN: [E, C], IA: [C],
+    KS: [C, M], KY: [E, C], LA: [C], ME: [E], MD: [E], MA: [E], MI: [E, C], MN: [C], MS: [C], MO: [C], MT: [M],
+    NE: [C, M], NV: [P, M], NH: [E], NJ: [E], NM: [M], NY: [E], NC: [E], ND: [C, M], OH: [E], OK: [C], OR: [P, M],
+    PA: [E], RI: [E], SC: [E], SD: [C, M], TN: [C, E], TX: [C, M], UT: [M], VT: [E], VA: [E], WA: [P], WV: [E],
+    WI: [C], WY: [M], PR: ["America/Puerto_Rico"],
+  };
+  return z;
+})();
+
+/** Countries in North, Central and South America and the Caribbean. */
+const AMERICAS = new Set(
+  "US CA MX GT BZ SV HN NI CR PA CU JM HT DO PR BS BB TT AG DM GD KN LC VC CO VE GY SR GF EC PE BR BO PY CL AR UY GP MQ AW CW BQ SX BM KY TC VG VI AI MS BL MF PM GL FK".split(" ")
+);
+
+const offsetFormatters = new Map<string, Intl.DateTimeFormat | null>();
+
+/** Minutes east of UTC for a time zone at an instant, or null for a zone Intl does not know. */
+export function zoneOffsetMinutes(zone: string, at: number): number | null {
+  let f = offsetFormatters.get(zone);
+  if (f === undefined) {
+    try {
+      f = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "longOffset" });
+    } catch {
+      f = null;
+    }
+    offsetFormatters.set(zone, f);
+  }
+  if (!f) return null;
+  const name = f.formatToParts(new Date(at)).find((p) => p.type === "timeZoneName")?.value ?? "";
+  const m = /GMT(?:([+-])(\d{2}):(\d{2}))?/.exec(name);
+  if (!m) return null;
+  return m[1] ? (m[1] === "-" ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3])) : 0;
+}
+
+/**
+ * True when the browser's clock cannot belong to where the visit came from: a
+ * server clock (UTC), a zone on the wrong continent, or for a US visit a UTC
+ * offset that no part of that state uses at that moment. A scripted browser
+ * picks its time zone and its proxy separately, so the two rarely agree.
+ */
+export function timeZoneMismatch(s: MetricSession): boolean {
+  const tz = (s.timezone ?? "").trim();
+  const country = (s.country ?? "").trim().toUpperCase();
+  if (!tz || !country) return false;
+  if (/^(utc|gmt|etc\/|universal|zulu)/i.test(tz)) return true;
+  const americanZone = tz.startsWith("America/") || tz.startsWith("US/") || (country === "US" && tz.startsWith("Pacific/"));
+  if ((country === "US" || country === "CA" || country === "MX") && !americanZone) return true;
+  if (!AMERICAS.has(country) && tz.startsWith("America/")) return true;
+  if (country !== "US") return false;
+  const zones = ZONES_BY_US_STATE[(s.region ?? "").trim().toUpperCase()];
+  if (!zones) return false;
+  const at = new Date(s.session_start).getTime();
+  const own = zoneOffsetMinutes(tz, at);
+  if (own === null) return false;
+  return !zones.some((z) => zoneOffsetMinutes(z, at) === own);
+}
+
+export type LikelyBotReason = "user agent" | "old browser" | "time zone" | "data center" | "same-second burst";
 
 /**
  * Sessions the collector let through but which behave like crawlers or link
- * previews. Returns a reason per session id. Never applied to a visit that
- * produced a lead.
+ * previews, or are scripted browsers faking a referral (outdated Chrome, or
+ * a clock that does not fit the location). Returns a reason per session id.
+ * Never applied to a visit that produced a lead.
  */
 export function findLikelyBots(sessions: MetricSession[], leadSessionIds: Set<string>): Map<string, LikelyBotReason> {
   const out = new Map<string, LikelyBotReason>();
@@ -182,6 +316,13 @@ export function findLikelyBots(sessions: MetricSession[], leadSessionIds: Set<st
     return (idleByPage.get(s.landing_page ?? "") ?? []).filter((u) => Math.abs(u - t) <= BURST_SECONDS * 1000).length > 1;
   };
 
+  const chromeCurrent = chromeCurrentFor(sessions);
+  const outdatedChrome = (s: MetricSession) => {
+    const v = chromeMajor(s.user_agent);
+    const current = v === null ? null : chromeCurrent(s);
+    return v !== null && current !== null && current - v > CHROME_MAX_VERSIONS_BEHIND;
+  };
+
   for (const s of sessions) {
     if (s.is_bot || leadSessionIds.has(s.id)) continue;
     if (s.user_agent && EXTRA_BOT_UA.test(s.user_agent)) {
@@ -190,6 +331,12 @@ export function findLikelyBots(sessions: MetricSession[], leadSessionIds: Set<st
       out.set(s.id, "data center");
     } else if (idle(s) && inBurst(s)) {
       out.set(s.id, "same-second burst");
+    } else if ((s.duration_seconds ?? 0) > LONG_READ_SECONDS) {
+      continue;
+    } else if (outdatedChrome(s)) {
+      out.set(s.id, "old browser");
+    } else if (timeZoneMismatch(s)) {
+      out.set(s.id, "time zone");
     }
   }
   return out;

@@ -14,7 +14,7 @@ import { computeSiteMetrics, metricTiles, rangeBuckets, type MetricEvent, type M
  *    change it, copy it to the other repo and update SITE_METRICS_SHA256 in
  *    both tests.
  */
-const SITE_METRICS_SHA256 = "e44fc9a2c8d4576b85429eee08ace9d0d4e1b3556a40c305f8f3529b0448acdf";
+const SITE_METRICS_SHA256 = "7b73864fc16afa998d7a74da8ee98a44591914fd6f2365a7982f025147ee05e9";
 
 const NOW = new Date("2026-11-13T18:00:00Z");
 const at = (daysAgo: number, time = "15:00:00") => {
@@ -187,5 +187,61 @@ describe("shared file", () => {
   it("matches the copy in 94D_CRM", () => {
     const src = readFileSync(path.join(__dirname, "..", "siteMetrics.ts"));
     expect(createHash("sha256").update(src).digest("hex")).toBe(SITE_METRICS_SHA256);
+  });
+});
+
+describe("scripted browsers faking a referral", () => {
+  // Shapes seen on Roofing Reformation, Nov 2026: fake ChatGPT/Gemini referrals on Chrome 136-139.
+  const day = "2026-11-12";
+  const chrome = (v: number, extra = "") =>
+    `Mozilla/5.0 (Linux; Android 10; K${extra}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${v}.0.0.0 Mobile Safari/537.36`;
+  const visit = (id: string, o: Partial<MetricSession>): MetricSession => ({
+    id,
+    session_start: `${day}T17:00:00.000Z`,
+    duration_seconds: 80,
+    is_bounce: true,
+    is_bot: false,
+    user_agent: chrome(157),
+    referrer: null,
+    channel: "Direct",
+    landing_page: "/",
+    city: "Dallas",
+    region: "TX",
+    country: "US",
+    timezone: "America/Chicago",
+    ...o,
+  });
+  const rows: MetricSession[] = [
+    visit("real", {}),
+    visit("real2", { user_agent: chrome(156), city: "Denton" }),
+    visit("fake1", { user_agent: chrome(138), channel: "Campaign" }), // old Chrome, clock fits
+    visit("fake2", { user_agent: chrome(157), timezone: "America/Detroit", channel: "Campaign" }), // Dallas on Eastern time
+    visit("utc", { timezone: "UTC" }), // server clock
+    visit("abroad", { country: "IN", region: "GJ", city: "Ahmedabad", timezone: "America/New_York" }),
+    visit("phx", { region: "AZ", city: "Phoenix", timezone: "America/Phoenix" }),
+    visit("indy", { region: "NY", city: "Buffalo", timezone: "America/Indianapolis" }), // same offset as New York
+    visit("india", { country: "IN", region: "TN", city: "Coimbatore", timezone: "Asia/Calcutta" }),
+    visit("webview", { user_agent: chrome(120, "; wv") + " [FB_IAB/FB4A;FBAV/500.0.0.0;]" }), // Facebook in-app browser
+    visit("lead", { user_agent: chrome(138), is_bounce: false }),
+    visit("longread", { user_agent: chrome(138), duration_seconds: 1500, is_bounce: false }),
+    visit("nozone", { timezone: null }),
+  ];
+  const events: MetricEvent[] = [{ session_id: "lead", event_type: "lead_submit", event_target: "phone_click", created_at: `${day}T17:01:00.000Z` }];
+  const m = computeSiteMetrics(rows, events, rangeBuckets("month", new Date(`${day}T18:00:00Z`)));
+  const reasons = Object.fromEntries(m.rows.bots.map((s) => [s.id, s.bot_reason]));
+
+  it("flags outdated Chrome and clocks that do not fit the location", () => {
+    expect(reasons).toEqual({ fake1: "old browser", fake2: "time zone", utc: "time zone", abroad: "time zone" });
+  });
+
+  it("keeps in-app browsers, leads, long reads and matching clocks", () => {
+    expect(m.rows.visitors.map((s) => s.id).sort()).toEqual(
+      ["india", "indy", "lead", "longread", "nozone", "phx", "real", "real2", "webview"].sort()
+    );
+  });
+
+  it("never judges Chrome as old when no newer Chrome was seen nearby", () => {
+    const alone = computeSiteMetrics([visit("only", { user_agent: chrome(138) })], [], rangeBuckets("month", new Date(`${day}T18:00:00Z`)));
+    expect(alone.totals.visitors).toBe(1);
   });
 });

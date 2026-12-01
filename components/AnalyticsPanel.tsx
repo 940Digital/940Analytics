@@ -149,6 +149,8 @@ const BOT_REASON: Record<string, string> = {
   "user agent": "Known fetcher",
   "data center": "Data center, no action",
   "same-second burst": "Link preview burst",
+  "old browser": "Outdated Chrome",
+  "time zone": "Clock does not match location",
 };
 
 const TILE_SERIES: Partial<Record<MetricTile["key"], keyof SiteMetrics["series"]>> = {

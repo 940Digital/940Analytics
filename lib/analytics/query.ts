@@ -9,7 +9,7 @@ export const ANALYTICS_RANGES: { key: AnalyticsRangeKey; label: string }[] = [
   { key: "2y", label: "2 Years" },
 ];
 
-const METRIC_SESSION_COLUMNS = "id, session_start, duration_seconds, is_bounce, is_bot, user_agent, referrer, channel, landing_page, city, region";
+const METRIC_SESSION_COLUMNS = "id, session_start, duration_seconds, is_bounce, is_bot, user_agent, referrer, channel, landing_page, city, region, country, timezone";
 const PAGE = 1000;
 
 /* PostgREST caps a response at 1000 rows, which a busy site passes within a year. */
