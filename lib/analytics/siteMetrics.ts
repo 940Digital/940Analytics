@@ -12,7 +12,7 @@
  * copy that is not made to the other fails that repo's test run.
  */
 
-export const SITE_METRICS_VERSION = 4;
+export const SITE_METRICS_VERSION = 5;
 
 /* ------------------------------------------------------------------ */
 /* Inputs                                                              */
@@ -335,7 +335,10 @@ export function findLikelyBots(sessions: MetricSession[], leadSessionIds: Set<st
       continue;
     } else if (outdatedChrome(s)) {
       out.set(s.id, "old browser");
-    } else if (timeZoneMismatch(s)) {
+    } else if (idle(s) && timeZoneMismatch(s)) {
+      // A clock that does not fit the location alone can be a person on a
+      // VPN or travelling, so it only counts on a visit that left without
+      // doing anything.
       out.set(s.id, "time zone");
     }
   }

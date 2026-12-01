@@ -14,7 +14,7 @@ import { computeSiteMetrics, metricTiles, rangeBuckets, type MetricEvent, type M
  *    change it, copy it to the other repo and update SITE_METRICS_SHA256 in
  *    both tests.
  */
-const SITE_METRICS_SHA256 = "7b73864fc16afa998d7a74da8ee98a44591914fd6f2365a7982f025147ee05e9";
+const SITE_METRICS_SHA256 = "8e0b969496e87c813c6c5b9262954234c5926cb1c1ea3ad6f5121c8badf1758e";
 
 const NOW = new Date("2026-11-13T18:00:00Z");
 const at = (daysAgo: number, time = "15:00:00") => {
@@ -215,9 +215,11 @@ describe("scripted browsers faking a referral", () => {
     visit("real", {}),
     visit("real2", { user_agent: chrome(156), city: "Denton" }),
     visit("fake1", { user_agent: chrome(138), channel: "Campaign" }), // old Chrome, clock fits
-    visit("fake2", { user_agent: chrome(157), timezone: "America/Detroit", channel: "Campaign" }), // Dallas on Eastern time
-    visit("utc", { timezone: "UTC" }), // server clock
-    visit("abroad", { country: "IN", region: "GJ", city: "Ahmedabad", timezone: "America/New_York" }),
+    visit("fake2", { user_agent: chrome(157), timezone: "America/Detroit", channel: "Campaign", duration_seconds: 20, session_start: `${day}T09:00:00.000Z` }), // Dallas on Eastern time, left at once
+    visit("utc", { timezone: "UTC", duration_seconds: 12, session_start: `${day}T10:00:00.000Z` }), // server clock, left at once
+    visit("abroad", { country: "IN", region: "GJ", city: "Ahmedabad", timezone: "America/New_York", duration_seconds: 10, session_start: `${day}T11:00:00.000Z` }),
+    visit("traveler", { city: "Denton", timezone: "America/Los_Angeles" }), // clock off, but stayed: could be a person on a VPN
+    visit("vpn", { country: "US", region: "IL", city: "Chicago", timezone: "Europe/Bucharest", duration_seconds: 30, is_bounce: false }),
     visit("phx", { region: "AZ", city: "Phoenix", timezone: "America/Phoenix" }),
     visit("indy", { region: "NY", city: "Buffalo", timezone: "America/Indianapolis" }), // same offset as New York
     visit("india", { country: "IN", region: "TN", city: "Coimbatore", timezone: "Asia/Calcutta" }),
@@ -230,13 +232,13 @@ describe("scripted browsers faking a referral", () => {
   const m = computeSiteMetrics(rows, events, rangeBuckets("month", new Date(`${day}T18:00:00Z`)));
   const reasons = Object.fromEntries(m.rows.bots.map((s) => [s.id, s.bot_reason]));
 
-  it("flags outdated Chrome and clocks that do not fit the location", () => {
+  it("flags outdated Chrome, and clocks that do not fit the location on visits that left at once", () => {
     expect(reasons).toEqual({ fake1: "old browser", fake2: "time zone", utc: "time zone", abroad: "time zone" });
   });
 
-  it("keeps in-app browsers, leads, long reads and matching clocks", () => {
+  it("keeps in-app browsers, leads, long reads, matching clocks and engaged visits with an odd clock", () => {
     expect(m.rows.visitors.map((s) => s.id).sort()).toEqual(
-      ["india", "indy", "lead", "longread", "nozone", "phx", "real", "real2", "webview"].sort()
+      ["india", "indy", "lead", "longread", "nozone", "phx", "real", "real2", "traveler", "vpn", "webview"].sort()
     );
   });
 
