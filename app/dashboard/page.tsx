@@ -8,12 +8,11 @@ import { SiteAnalytics } from "@/components/SiteAnalytics";
 
 export const dynamic = "force-dynamic";
 
-export default async function DashboardPage({
-  searchParams,
-}: {
-  searchParams: { error?: string; passwordUpdated?: string };
+export default async function DashboardPage(props: {
+  searchParams: Promise<{ error?: string; passwordUpdated?: string }>;
 }) {
-  const supabase = createClient();
+  const searchParams = await props.searchParams;
+  const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();

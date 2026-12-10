@@ -10,7 +10,7 @@ import { createClient } from "@/lib/supabase/server";
  */
 
 async function me() {
-  const supabase = createClient();
+  const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();

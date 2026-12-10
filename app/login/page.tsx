@@ -1,18 +1,15 @@
 import Link from "next/link";
 import { Logo } from "@/components/Logo";
 import { logIn } from "@/app/auth/actions";
+import { safeNext } from "@/lib/safeNext";
 
-export default function LoginPage({
-  searchParams,
-}: {
-  searchParams: { error?: string; next?: string };
+export default async function LoginPage(props: {
+  searchParams: Promise<{ error?: string; next?: string }>;
 }) {
+  const searchParams = await props.searchParams;
   // Carried through the form so an invite link lands on the review it named
   // rather than dumping the reviewer on a dashboard they did not ask for.
-  const next =
-    searchParams.next && searchParams.next.startsWith("/") && !searchParams.next.startsWith("//")
-      ? searchParams.next
-      : null;
+  const next = safeNext(searchParams.next);
   return (
     <main className="flex min-h-screen items-center justify-center bg-sand px-6 py-12">
       <div className="w-full max-w-sm">

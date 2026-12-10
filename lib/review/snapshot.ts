@@ -51,25 +51,29 @@ export function frameModeFrom(value: string | null): FrameMode {
  * Scripts are not, which is what blocks the tracker. `connect-src 'none'` and
  * `form-action 'none'` mean nothing the page does can leave the browser.
  */
-export function frameCsp(mode: FrameMode): string {
+export function frameCsp(mode: FrameMode, origin: string): string {
+  /* 'self' is spelled out as well: the sandboxed document has no origin of its own. */
+  const self = `'self' ${origin}`;
   const scripts =
-    mode === "preview" ? "script-src 'self' 'unsafe-inline' 'unsafe-eval'" : "script-src 'self' 'unsafe-inline'";
+    mode === "preview" ? `script-src ${self} 'unsafe-inline' 'unsafe-eval'` : `script-src ${self} 'unsafe-inline'`;
   /* Preview allows embeds because a local business page without its map is not
      the page. Whatever loads in there is cross-origin to this document and
      cannot reach the review; the only thing it learns is that someone looked. */
   const frames = mode === "preview" ? "frame-src https:" : "frame-src 'none'";
   return [
-    "default-src 'self'",
+    /* applies even when the address is opened directly, outside the iframe */
+    "sandbox allow-scripts",
+    `default-src ${self}`,
     scripts,
-    "style-src 'self' 'unsafe-inline' https:",
-    "font-src 'self' data: https:",
-    "img-src 'self' data: blob: https:",
-    "media-src 'self' data: blob: https:",
+    `style-src ${self} 'unsafe-inline' https:`,
+    `font-src ${self} data: https:`,
+    `img-src ${self} data: blob: https:`,
+    `media-src ${self} data: blob: https:`,
     "connect-src 'none'",
     "form-action 'none'",
     frames,
     "object-src 'none'",
-    "base-uri 'self'",
+    `base-uri ${self}`,
   ].join("; ");
 }
 

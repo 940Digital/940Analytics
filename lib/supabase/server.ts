@@ -2,14 +2,15 @@ import { createServerClient } from "@supabase/ssr";
 import { cookies, headers } from "next/headers";
 import { sharedCookieDomain } from "@/lib/sharedLogin";
 
-export function createClient() {
-  const cookieStore = cookies();
+export async function createClient() {
+  const cookieStore = await cookies();
+  const host = (await headers()).get("host");
 
   return createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
     {
-      cookieOptions: { domain: sharedCookieDomain(headers().get("host")) },
+      cookieOptions: { domain: sharedCookieDomain(host) },
       cookies: {
         getAll() {
           return cookieStore.getAll();

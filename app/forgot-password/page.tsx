@@ -2,11 +2,10 @@ import Link from "next/link";
 import { Logo } from "@/components/Logo";
 import { requestPasswordReset } from "@/app/auth/actions";
 
-export default function ForgotPasswordPage({
-  searchParams,
-}: {
-  searchParams: { error?: string; sent?: string };
+export default async function ForgotPasswordPage(props: {
+  searchParams: Promise<{ error?: string; sent?: string }>;
 }) {
+  const searchParams = await props.searchParams;
   if (searchParams.sent) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-sand px-6">

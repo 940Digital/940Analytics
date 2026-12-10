@@ -2,11 +2,10 @@ import Link from "next/link";
 import { Logo } from "@/components/Logo";
 import { signUp, resendConfirmation } from "@/app/auth/actions";
 
-export default function SignupPage({
-  searchParams,
-}: {
-  searchParams: { error?: string; checkEmail?: string; email?: string; resendError?: string; resent?: string };
+export default async function SignupPage(props: {
+  searchParams: Promise<{ error?: string; checkEmail?: string; email?: string; resendError?: string; resent?: string }>;
 }) {
+  const searchParams = await props.searchParams;
   if (searchParams.checkEmail) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-sand px-6">

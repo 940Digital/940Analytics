@@ -6,14 +6,13 @@ import { ReviewClient, type Thread } from "./ReviewClient";
 
 export const dynamic = "force-dynamic";
 
-export default async function ReviewPage({
-  params,
-  searchParams,
-}: {
-  params: { id: string };
-  searchParams: { page?: string };
+export default async function ReviewPage(props: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ page?: string }>;
 }) {
-  const supabase = createClient();
+  const params = await props.params;
+  const searchParams = await props.searchParams;
+  const supabase = await createClient();
 
   const {
     data: { user },

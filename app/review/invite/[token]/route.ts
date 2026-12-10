@@ -11,11 +11,12 @@ export const dynamic = "force-dynamic";
  */
 export async function GET(
   request: Request,
-  { params }: { params: { token: string } }
+  props: { params: Promise<{ token: string }> }
 ) {
+  const params = await props.params;
   const url = new URL(request.url);
   const here = `/review/invite/${params.token}`;
-  const supabase = createClient();
+  const supabase = await createClient();
 
   const {
     data: { user },

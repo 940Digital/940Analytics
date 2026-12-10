@@ -117,7 +117,7 @@ export function ReviewClient({
   const sendView = useCallback((next: "notes" | "preview") => {
     frame.current?.contentWindow?.postMessage(
       { type: "rv:view", view: next },
-      window.location.origin
+      "*"
     );
   }, []);
 
@@ -132,13 +132,15 @@ export function ReviewClient({
           status: t.status,
         })),
       },
-      window.location.origin
+      "*"
     );
   }, [pageThreads, numberOf]);
 
   useEffect(() => {
     function onMessage(e: MessageEvent) {
-      if (e.origin !== window.location.origin || !e.data) return;
+      /* The sandboxed frame reports its origin as "null", so the sender is
+         identified by the window itself. Treat what it says as untrusted. */
+      if (e.source !== frame.current?.contentWindow || !e.data) return;
       const d = e.data as Record<string, string>;
 
       if (d.type === "rv:ready") {
@@ -147,7 +149,7 @@ export function ReviewClient({
         if (scrollY.current > 0) {
           frame.current?.contentWindow?.postMessage(
             { type: "rv:scrollY", y: scrollY.current },
-            window.location.origin
+            "*"
           );
         }
       }
@@ -424,6 +426,7 @@ export function ReviewClient({
                 : "h-full w-full border-0"
             }
             title="Website preview"
+            sandbox="allow-scripts"
             onLoad={sendMarks}
           />
         </div>
@@ -564,7 +567,7 @@ export function ReviewClient({
                   }
                   frame.current?.contentWindow?.postMessage(
                     { type: "rv:scrollTo", anchor: t.anchor },
-                    window.location.origin
+                    "*"
                   );
                 }}
                 onReply={reply}

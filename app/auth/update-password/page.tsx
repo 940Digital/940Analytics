@@ -2,11 +2,10 @@ import Link from "next/link";
 import { Logo } from "@/components/Logo";
 import { updatePassword } from "@/app/auth/actions";
 
-export default function UpdatePasswordPage({
-  searchParams,
-}: {
-  searchParams: { error?: string };
+export default async function UpdatePasswordPage(props: {
+  searchParams: Promise<{ error?: string }>;
 }) {
+  const searchParams = await props.searchParams;
   return (
     <main className="flex min-h-screen items-center justify-center bg-sand px-6 py-12">
       <div className="w-full max-w-sm">

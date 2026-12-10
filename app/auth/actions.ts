@@ -5,6 +5,7 @@ import { headers } from "next/headers";
 import { AuthError } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
 import { crmHomeUrl } from "@/lib/sharedLogin";
+import { safeNext } from "@/lib/safeNext";
 
 // Supabase's raw auth error messages/codes aren't something to show someone
 // signing up for the first time. This maps every failure we've actually seen
@@ -51,7 +52,7 @@ function friendlyAuthError(error: unknown, context: "signup" | "login" | "reset"
   }
 
   if (code === "weak_password" || /password should be/i.test(message)) {
-    return "Password needs to be at least 6 characters.";
+    return "Password needs to be at least 10 characters.";
   }
 
   if (code === "email_address_invalid" || code === "validation_failed" || /invalid.*email/i.test(message)) {
@@ -119,10 +120,10 @@ const ALLOWED_HOSTS = new Set([
   "localhost:3000",
 ]);
 
-function getSiteUrl() {
+async function getSiteUrl() {
   if (process.env.NEXT_PUBLIC_SITE_URL) return process.env.NEXT_PUBLIC_SITE_URL;
 
-  const h = headers();
+  const h = await headers();
   const host = h.get("host");
   if (host && ALLOWED_HOSTS.has(host)) {
     const proto = host.startsWith("localhost") ? "http" : "https";
@@ -146,7 +147,11 @@ export async function signUp(formData: FormData) {
     redirect("/signup?error=" + encodeURIComponent("Please fill in every field."));
   }
 
-  const supabase = createClient();
+  if (password.length < 10) {
+    redirect("/signup?error=" + encodeURIComponent("Password needs to be at least 10 characters."));
+  }
+
+  const supabase = await createClient();
 
   let data;
   try {
@@ -155,7 +160,7 @@ export async function signUp(formData: FormData) {
       password,
       options: {
         data: { display_name: businessName, pending_domain: domain },
-        emailRedirectTo: `${getSiteUrl()}/auth/callback`,
+        emailRedirectTo: `${await getSiteUrl()}/auth/callback`,
       },
     });
     if (result.error) {
@@ -192,21 +197,13 @@ export async function signUp(formData: FormData) {
   redirect("/dashboard");
 }
 
-// Only ever follow a path on this site. An open redirect here would turn a
-// review invite link into a way to bounce someone somewhere else entirely.
-function safeNext(raw: unknown): string | null {
-  const next = String(raw || "");
-  if (!next.startsWith("/") || next.startsWith("//")) return null;
-  return next;
-}
-
 export async function logIn(formData: FormData) {
   const email = String(formData.get("email") || "").trim();
   const password = String(formData.get("password") || "");
   const next = safeNext(formData.get("next"));
   const carry = next ? "&next=" + encodeURIComponent(next) : "";
 
-  const supabase = createClient();
+  const supabase = await createClient();
   try {
     const { error } = await supabase.auth.signInWithPassword({ email, password });
     if (error) {
@@ -225,7 +222,7 @@ export async function logIn(formData: FormData) {
     const { data: userData } = await supabase.auth.getUser();
     if (userData.user) {
       const { data: account } = await supabase.from("accounts").select("role").eq("id", userData.user.id).maybeSingle();
-      if (account?.role === "master") redirect(crmHomeUrl(headers().get("host")));
+      if (account?.role === "master") redirect(crmHomeUrl((await headers()).get("host")));
     }
   }
 
@@ -242,12 +239,12 @@ export async function resendConfirmation(formData: FormData) {
   // way to try again once the wait is over except starting signup over.
   const emailParam = "&email=" + encodeURIComponent(email);
 
-  const supabase = createClient();
+  const supabase = await createClient();
   try {
     const { error } = await supabase.auth.resend({
       type: "signup",
       email,
-      options: { emailRedirectTo: `${getSiteUrl()}/auth/callback` },
+      options: { emailRedirectTo: `${await getSiteUrl()}/auth/callback` },
     });
     if (error) {
       redirect(
@@ -270,7 +267,7 @@ export async function requestPasswordReset(formData: FormData) {
     redirect("/forgot-password?error=" + encodeURIComponent("Enter your email address."));
   }
 
-  const supabase = createClient();
+  const supabase = await createClient();
   try {
     // Must be the exact same redirectTo as signUp() - anything not byte-for-
     // byte in the Supabase project's Redirect URLs allowlist (which only has
@@ -278,7 +275,7 @@ export async function requestPasswordReset(formData: FormData) {
     // shared project's Site URL. The callback route tells recovery apart
     // from signup by decoding the session JWT instead of a query param.
     const { error } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: `${getSiteUrl()}/auth/callback`,
+      redirectTo: `${await getSiteUrl()}/auth/callback`,
     });
     // Supabase never reports "no account for that email" here - by design,
     // so a reset request can't be used to check who's registered. Only
@@ -306,14 +303,14 @@ export async function updatePassword(formData: FormData) {
   const password = String(formData.get("password") || "");
   const confirm = String(formData.get("confirm") || "");
 
-  if (password.length < 6) {
-    redirect("/auth/update-password?error=" + encodeURIComponent("Password needs to be at least 6 characters."));
+  if (password.length < 10) {
+    redirect("/auth/update-password?error=" + encodeURIComponent("Password needs to be at least 10 characters."));
   }
   if (password !== confirm) {
     redirect("/auth/update-password?error=" + encodeURIComponent("Passwords don't match."));
   }
 
-  const supabase = createClient();
+  const supabase = await createClient();
 
   // updateUser() needs the temporary recovery session the reset link sets up
   // via /auth/callback. If that session is missing or has expired, there's
@@ -342,7 +339,7 @@ export async function updatePassword(formData: FormData) {
 }
 
 export async function logOut() {
-  const supabase = createClient();
+  const supabase = await createClient();
   await supabase.auth.signOut();
   redirect("/login");
 }
@@ -351,7 +348,7 @@ export async function createSite(formData: FormData) {
   const businessName = String(formData.get("businessName") || "").trim();
   const domain = cleanDomain(String(formData.get("domain") || ""));
 
-  const supabase = createClient();
+  const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
