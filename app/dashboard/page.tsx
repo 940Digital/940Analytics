@@ -65,42 +65,26 @@ export default async function DashboardPage(props: {
   let show = { progress: false, pending: false, website: false, analytics: false };
 
   if (site) {
-    const { data: website } = await supabase
-      .from("crm_websites")
-      .select("id")
-      .eq("site_id", site.id)
-      .maybeSingle();
-
-    if (website) {
-      const { data: project } = await supabase
-        .from("crm_projects")
-        .select("id, plan_tier, show_progress, show_website, show_analytics, show_pending_steps")
-        .eq("website_id", website.id)
-        .eq("is_cancelled", false)
-        .maybeSingle();
-
-      if (project) {
-        const { data: steps } = await supabase
-          .from("crm_project_steps")
-          .select("id, title, status, completed_at")
-          .eq("project_id", project.id)
-          .order("position", { ascending: true });
-        projectSteps = steps ?? [];
-        const p = project as {
-          plan_tier?: string;
-          show_progress?: boolean;
-          show_pending_steps?: boolean;
-          show_website?: boolean;
-          show_analytics?: boolean;
-        };
-        planTier = p.plan_tier ?? null;
-        show = {
-          progress: !!p.show_progress,
-          pending: !!p.show_pending_steps,
-          website: !!p.show_website,
-          analytics: !!p.show_analytics,
-        };
-      }
+    // Clients cannot read the CRM tables directly (they hold internal notes).
+    // This returns only the fields this page shows, for a site the viewer owns.
+    const { data } = await supabase.rpc("my_project_progress", { p_site: site.id });
+    const p = data as {
+      plan_tier: string | null;
+      show_progress: boolean | null;
+      show_pending_steps: boolean | null;
+      show_website: boolean | null;
+      show_analytics: boolean | null;
+      steps: typeof projectSteps;
+    } | null;
+    if (p) {
+      projectSteps = p.steps ?? [];
+      planTier = p.plan_tier ?? null;
+      show = {
+        progress: !!p.show_progress,
+        pending: !!p.show_pending_steps,
+        website: !!p.show_website,
+        analytics: !!p.show_analytics,
+      };
     }
   }
 
