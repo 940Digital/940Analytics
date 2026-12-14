@@ -13,6 +13,14 @@ body {
   color: #2b2e33;
 }
 
+.wm-mark {
+  display: inline-block;
+  height: 1.15em;
+  width: auto;
+  margin-right: 0.35em;
+  vertical-align: -0.2em;
+}
+
 .wm-num {
   font-family: "Plus Jakarta Sans", sans-serif;
   color: #ffffff;
