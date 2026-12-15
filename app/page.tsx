@@ -68,7 +68,7 @@ export default function LandingPage() {
       </section>
 
       <footer className="border-t border-charcoal-text/10 py-8 text-center text-sm text-grey-muted">
-        <Logo dark size={16} /> is built by{" "}
+        Built by{" "}
         <a
           href="https://www.940digital.com"
           className="font-medium text-blue-accent hover:text-blue-hover"
