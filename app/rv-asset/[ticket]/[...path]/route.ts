@@ -1,5 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
-import { contentTypeFor, isTextAsset } from "@/lib/review/snapshot";
+import { contentTypeFor, isTextAsset, normalizeAssetPath } from "@/lib/review/snapshot";
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +15,8 @@ export async function GET(
 ) {
   const params = await props.params;
   if (!/^[0-9a-f]{64}$/.test(params.ticket)) return new Response("Not found.", { status: 404 });
+  const assetPath = normalizeAssetPath(params.path);
+  if (!assetPath) return new Response("Not found.", { status: 404 });
 
   const supabase = createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -23,7 +25,7 @@ export async function GET(
   );
   const { data } = await supabase.rpc("rv_asset_by_ticket", {
     p_ticket: params.ticket,
-    p_path: params.path.join("/"),
+    p_path: assetPath,
   });
   const asset = (data as { data: string; content_type: string | null; path: string }[] | null)?.[0];
   if (!asset) return new Response("Not found.", { status: 404 });
@@ -44,6 +46,8 @@ export async function GET(
       "Content-Security-Policy":
         "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; font-src 'self' data:; sandbox",
       "X-Content-Type-Options": "nosniff",
+      /* an asset is never a page; nothing should frame it directly */
+      "X-Frame-Options": "DENY",
     },
   });
 }
