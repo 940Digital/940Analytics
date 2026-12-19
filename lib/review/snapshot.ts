@@ -30,6 +30,13 @@
  *  - The annotation layer, which numbers every element so a comment can point
  *    at one, and talks to the parent window by postMessage.
  *
+ * The frame is sandboxed without allow-same-origin, so inside it
+ * window.location.origin is the string "null". postMessage(msg, "null") is
+ * dropped by the browser and every message from the parent arrives with the
+ * app's real origin, so the annotator cannot use its own origin for anything.
+ * The server works out the parent's origin from a validated Host header and
+ * hands it in as window.__rvParentOrigin instead.
+ *
  * Processing happens on the way out rather than on the way in, so the raw
  * HTML stays untouched in the database and this layer can change without
  * re-pushing a snapshot.
@@ -51,11 +58,18 @@ export function frameModeFrom(value: string | null): FrameMode {
  * Scripts are not, which is what blocks the tracker. `connect-src 'none'` and
  * `form-action 'none'` mean nothing the page does can leave the browser.
  */
-export function frameCsp(mode: FrameMode, origin: string): string {
+export function frameCsp(mode: FrameMode, origin: string, nonce?: string): string {
   /* 'self' is spelled out as well: the sandboxed document has no origin of its own. */
   const self = `'self' ${origin}`;
+  /* Notes mode only ever needs the two scripts this file injects. With a nonce
+     those are the only scripts that may run: no leftover snapshot script, no
+     inline onerror/onclick handler and no javascript: URL can execute. */
   const scripts =
-    mode === "preview" ? `script-src ${self} 'unsafe-inline' 'unsafe-eval'` : `script-src ${self} 'unsafe-inline'`;
+    mode === "preview"
+      ? `script-src ${self} 'unsafe-inline' 'unsafe-eval'`
+      : nonce && isSafeNonce(nonce)
+        ? `script-src 'nonce-${nonce}'`
+        : `script-src ${self} 'unsafe-inline'`;
   /* Preview allows embeds because a local business page without its map is not
      the page. Whatever loads in there is cross-origin to this document and
      cannot reach the review; the only thing it learns is that someone looked. */
@@ -74,7 +88,46 @@ export function frameCsp(mode: FrameMode, origin: string): string {
     frames,
     "object-src 'none'",
     `base-uri ${self}`,
+    /* only 940Analytics itself may put a review frame on screen */
+    "frame-ancestors 'self'",
   ].join("; ");
+}
+
+function isSafeNonce(nonce: string): boolean {
+  return /^[A-Za-z0-9+/]{16,64}={0,2}$/.test(nonce);
+}
+
+const HOST_RE = /^[a-z0-9.-]+(?::\d{1,5})?$/i;
+
+/**
+ * The app's own origin, for the CSP and for the annotator to address the
+ * parent window. The Host header is attacker-controlled on some proxies, so
+ * anything that is not a plain hostname[:port] is ignored in favour of the
+ * request URL, and nothing unvalidated reaches a header or the HTML.
+ */
+export function safeOriginFromRequest(request: Request): string {
+  const header = request.headers.get("host");
+  let host = header && HOST_RE.test(header) ? header : "";
+  if (!host) {
+    try {
+      const fromUrl = new URL(request.url).host;
+      host = HOST_RE.test(fromUrl) ? fromUrl : "";
+    } catch {
+      host = "";
+    }
+  }
+  if (!host) host = "localhost";
+  const name = host.replace(/:\d+$/, "").toLowerCase();
+  const scheme = name === "localhost" || name === "127.0.0.1" ? "http" : "https";
+  return `${scheme}://${host.toLowerCase()}`;
+}
+
+/** A value for an inline <script>, which no string content can close early. */
+function scriptValue(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
 }
 
 const SCRIPT_TAG = /<script\b[^>]*>[\s\S]*?<\/script\s*>/gi;
@@ -86,8 +139,13 @@ const ANNOTATOR = `
   if (window.__rvReady) return;
   window.__rvReady = true;
 
-  var ORIGIN = window.location.origin;
-  var ASSET_BASE = window.__rvAssetBase || '';
+  /* The sandbox gives this document an opaque origin, so its own origin
+     reads as "null" and is useless for postMessage. The parent's origin comes
+     from the server, already validated. */
+  var PARENT_ORIGIN = typeof window.__rvParentOrigin === 'string' ? window.__rvParentOrigin : '';
+  var ASSET_PATH = typeof window.__rvAssetPath === 'string' ? window.__rvAssetPath : '';
+  var ANCHOR_RE = /^\\d{1,6}$/;
+  function validAnchor(a) { return a != null && ANCHOR_RE.test(String(a)); }
   var selected = null;
   /* 'notes' is the working state: nothing on the page is pressable, every
      element is a target for a comment instead. 'preview' strips every trace of
@@ -233,14 +291,18 @@ const ANNOTATOR = `
 
       var href = link.href || '';
       e.preventDefault();
-      if (href.indexOf(ORIGIN) !== 0) { post({ type: 'rv:extern', href: href }); return; }
+      var rest = PARENT_ORIGIN ? href.slice(PARENT_ORIGIN.length) : '';
+      if (!PARENT_ORIGIN || href.indexOf(PARENT_ORIGIN) !== 0 || (rest && rest.charAt(0) !== '/')) {
+        post({ type: 'rv:extern', href: href.slice(0, 300) });
+        return;
+      }
 
       /* A relative href resolved against the <base> and landed under the asset
          route; a root-relative one ignored the base and landed at the top. Both
          are pages of this snapshot, so strip whichever prefix applies. */
-      var path = href.slice(ORIGIN.length).split('#')[0].split('?')[0];
-      if (path.indexOf(ASSET_BASE) === 0) path = path.slice(ASSET_BASE.length);
-      post({ type: 'rv:navigate', path: path, href: href });
+      var path = rest.split('#')[0].split('?')[0];
+      if (ASSET_PATH && path.indexOf(ASSET_PATH) === 0) path = path.slice(ASSET_PATH.length);
+      post({ type: 'rv:navigate', path: path.slice(0, 500), href: href.slice(0, 500) });
       return;
     }
 
@@ -263,7 +325,9 @@ const ANNOTATOR = `
 
   function select(anchor) {
     if (selected) selected.removeAttribute('data-rv-sel');
-    selected = anchor == null ? null : document.querySelector('[data-rv-i="' + anchor + '"]');
+    /* Anything that is not a plain element number would be spliced into a
+       CSS selector, so it is refused rather than escaped. */
+    selected = validAnchor(anchor) ? document.querySelector('[data-rv-i="' + anchor + '"]') : null;
     if (selected) selected.setAttribute('data-rv-sel', '1');
   }
 
@@ -276,17 +340,19 @@ const ANNOTATOR = `
     if (!notesMode) return;
     layer.textContent = '';
     for (var m = 0; m < marks.length; m++) {
-      var el = document.querySelector('[data-rv-i="' + marks[m].anchor + '"]');
+      var mk = marks[m];
+      if (!mk || !validAnchor(mk.anchor)) continue;
+      var el = document.querySelector('[data-rv-i="' + mk.anchor + '"]');
       if (!el) continue;
       var r = el.getBoundingClientRect();
       if (r.bottom < -40 || r.top > window.innerHeight + 40) continue;
       var b = document.createElement('div');
       b.className = 'rv-badge';
-      b.textContent = String(marks[m].n);
-      b.setAttribute('data-s', marks[m].status || 'open');
+      b.textContent = String(Number(mk.n) || '');
+      b.setAttribute('data-s', String(mk.status || 'open').slice(0, 16));
       b.style.left = Math.max(2, r.left - 9) + 'px';
       b.style.top = Math.max(2, r.top - 9) + 'px';
-      b.setAttribute('data-thread', marks[m].id);
+      b.setAttribute('data-thread', String(mk.id || '').slice(0, 36));
       layer.appendChild(b);
     }
   }
@@ -316,11 +382,18 @@ const ANNOTATOR = `
   window.addEventListener('resize', redraw);
 
   /* ---- parent channel -------------------------------------------------- */
-  function post(msg) { window.parent.postMessage(msg, ORIGIN); }
+  function post(msg) {
+    if (!PARENT_ORIGIN) return;
+    window.parent.postMessage(msg, PARENT_ORIGIN);
+  }
 
   window.addEventListener('message', function (e) {
-    if (e.origin !== ORIGIN || !e.data) return;
-    if (e.data.type === 'rv:marks') { marks = e.data.marks || []; redraw(); }
+    if (e.source !== window.parent || e.origin !== PARENT_ORIGIN) return;
+    if (!e.data || typeof e.data !== 'object') return;
+    if (e.data.type === 'rv:marks') {
+      marks = Object.prototype.toString.call(e.data.marks) === '[object Array]' ? e.data.marks.slice(0, 2000) : [];
+      redraw();
+    }
     if (e.data.type === 'rv:view') {
       view = e.data.view === 'preview' ? 'preview' : 'notes';
       if (view !== 'notes') {
@@ -331,10 +404,13 @@ const ANNOTATOR = `
     }
     if (e.data.type === 'rv:select') { select(e.data.anchor); }
     if (e.data.type === 'rv:scrollY') {
-      window.scrollTo(0, e.data.y || 0);
-      lastY = e.data.y || 0;
+      var y = Number(e.data.y);
+      if (!isFinite(y) || y < 0) y = 0;
+      window.scrollTo(0, y);
+      lastY = y;
     }
     if (e.data.type === 'rv:scrollTo') {
+      if (!validAnchor(e.data.anchor)) return;
       var el = document.querySelector('[data-rv-i="' + e.data.anchor + '"]');
       if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
@@ -346,15 +422,32 @@ const ANNOTATOR = `
 })();
 `;
 
-export function buildFrameHtml(rawHtml: string, assetBase: string, mode: FrameMode = "notes"): string {
-  const base = assetBase.endsWith("/") ? assetBase : assetBase + "/";
+export type FrameOptions = {
+  /** Path of this review's asset route, e.g. /rv-asset/<ticket>/ */
+  assetPath: string;
+  mode?: FrameMode;
+  /** The app's origin, from safeOriginFromRequest. The annotator posts to it. */
+  parentOrigin: string;
+  /** Notes mode: the CSP nonce that lets the two injected scripts run. */
+  nonce?: string;
+};
+
+export function buildFrameHtml(rawHtml: string, options: FrameOptions): string {
+  const mode: FrameMode = options.mode ?? "notes";
+  const parentOrigin = /^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?$/i.test(options.parentOrigin)
+    ? options.parentOrigin
+    : "";
+  let assetPath = options.assetPath.startsWith("/") ? options.assetPath : "/" + options.assetPath;
+  if (!assetPath.endsWith("/")) assetPath += "/";
+  const base = `${parentOrigin}${assetPath}`;
+  const nonceAttr = options.nonce && isSafeNonce(options.nonce) ? ` nonce="${options.nonce}"` : "";
 
   /* Preview keeps the site's scripts so the site behaves; the CSP on the
      response is what keeps them harmless. Notes drops them, which is how the
      page renders its no-JS fallback with every section already visible. */
   let html = mode === "preview" ? rawHtml : rawHtml.replace(SCRIPT_TAG, "").replace(SELF_CLOSING_SCRIPT, "");
 
-  const baseTag = `<base href="${base}">`;
+  const baseTag = `<base href="${escapeAttr(base)}">`;
   if (/<head[^>]*>/i.test(html)) {
     html = html.replace(/<head([^>]*)>/i, `<head$1>${baseTag}`);
   } else {
@@ -364,8 +457,10 @@ export function buildFrameHtml(rawHtml: string, assetBase: string, mode: FrameMo
   /* The agent's own settings go in first and separately, so the annotator
      itself stays a constant string with nothing interpolated into it. */
   const settings =
-    `<script>window.__rvMode=${JSON.stringify(mode)};window.__rvAssetBase=${JSON.stringify(base)};</script>`;
-  const agent = `${settings}<script>${ANNOTATOR}</script>`;
+    `<script${nonceAttr}>window.__rvMode=${scriptValue(mode)};` +
+    `window.__rvParentOrigin=${scriptValue(parentOrigin)};` +
+    `window.__rvAssetPath=${scriptValue(assetPath)};</script>`;
+  const agent = `${settings}<script${nonceAttr}>${ANNOTATOR}</script>`;
   if (/<\/body\s*>/i.test(html)) {
     html = html.replace(/<\/body\s*>/i, `${agent}</body>`);
   } else {
@@ -373,6 +468,10 @@ export function buildFrameHtml(rawHtml: string, assetBase: string, mode: FrameMo
   }
 
   return html;
+}
+
+function escapeAttr(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 /** Content types for the handful of things a static site actually ships. */
@@ -401,4 +500,23 @@ export function contentTypeFor(path: string): string {
 /** Text assets are stored as-is; everything else as base64. */
 export function isTextAsset(path: string): boolean {
   return /\.(css|js|json|svg|html|txt|xml)$/i.test(path);
+}
+
+/**
+ * The asset path from the catch-all route's segments, or null if it is not a
+ * plain relative path. Refuses traversal, empty or oversized paths, and any
+ * segment with a backslash, NUL or other control character.
+ */
+export function normalizeAssetPath(segments: unknown): string | null {
+  if (!Array.isArray(segments) || segments.length === 0) return null;
+  const out: string[] = [];
+  for (const seg of segments) {
+    if (typeof seg !== "string" || seg === "" || seg === "." || seg === "..") return null;
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u001F\u007F-\u009F\\]/.test(seg)) return null;
+    out.push(seg);
+  }
+  const joined = out.join("/");
+  if (joined.length === 0 || joined.length > 500) return null;
+  return joined;
 }

@@ -39,6 +39,21 @@ export type PageRow = { id: string; path: string; title: string | null; sort: nu
 
 type Selection = { anchor: string; label: string; text: string; tag: string };
 
+/* Everything the frame says is untrusted: the snapshot runs its own scripts in
+   preview, and those share the frame window with the annotator. Each field is
+   checked and cut to size before it reaches state or the DOM. */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ANCHOR_RE = /^\d{1,6}$/;
+// eslint-disable-next-line no-control-regex
+const CONTROL_RE = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069\u200E\u200F]/g;
+
+function cleanText(value: unknown, max: number, singleLine = false): string {
+  if (typeof value !== "string") return "";
+  let out = value.replace(CONTROL_RE, "");
+  if (singleLine) out = out.replace(/[\t\n]/g, " ");
+  return out.slice(0, max);
+}
+
 
 
 const STATUS_LABEL: Record<string, string> = {
@@ -140,8 +155,9 @@ export function ReviewClient({
     function onMessage(e: MessageEvent) {
       /* The sandboxed frame reports its origin as "null", so the sender is
          identified by the window itself. Treat what it says as untrusted. */
-      if (e.source !== frame.current?.contentWindow || !e.data) return;
-      const d = e.data as Record<string, string>;
+      if (e.source !== frame.current?.contentWindow) return;
+      if (!e.data || typeof e.data !== "object") return;
+      const d = e.data as Record<string, unknown>;
 
       if (d.type === "rv:ready") {
         sendMarks();
@@ -155,7 +171,8 @@ export function ReviewClient({
       }
 
       if (d.type === "rv:scroll") {
-        scrollY.current = Number(d.y) || 0;
+        const y = d.y;
+        if (typeof y === "number" && Number.isFinite(y) && y >= 0) scrollY.current = y;
       }
 
       /* A link inside the snapshot: the frame deliberately does not follow it,
@@ -163,9 +180,10 @@ export function ReviewClient({
          way back. Switching the review's page is the same move for the reader
          and keeps the tool around it. */
       if (d.type === "rv:navigate") {
-        const target = pageForPath(pages, String(d.path || ""));
+        if (typeof d.path !== "string" || d.path.length > 500) return;
+        const target = pageForPath(pages, d.path);
         if (!target) {
-          setExternHref(String(d.href || d.path || ""));
+          setExternHref(cleanText(d.href || d.path, 300, true) || null);
         } else if (target.id !== activePageId) {
           scrollY.current = 0;
           setExternHref(null);
@@ -173,19 +191,33 @@ export function ReviewClient({
         }
       }
 
+      /* Shown as escaped text only, never as a link. */
       if (d.type === "rv:extern") {
-        setExternHref(String(d.href || ""));
+        if (typeof d.href !== "string") return;
+        setExternHref(cleanText(d.href, 300, true) || null);
       }
 
+      /* Picking and opening notes only happen in notes mode. In preview the
+         snapshot's own scripts run in the frame and could post these. */
       if (d.type === "rv:select") {
-        setSelection({ anchor: d.anchor, label: d.label, text: d.text, tag: d.tag });
-        setSuggestText(d.text || "");
+        if (view !== "notes") return;
+        if (typeof d.anchor !== "string" || !ANCHOR_RE.test(d.anchor)) return;
+        const text = cleanText(d.text, 4000);
+        setSelection({
+          anchor: d.anchor,
+          label: cleanText(d.label, 200, true),
+          text,
+          tag: cleanText(d.tag, 32, true),
+        });
+        setSuggestText(text);
         setNoteText("");
         setError(null);
         setOpenThread(null);
       }
 
       if (d.type === "rv:open") {
+        if (view !== "notes") return;
+        if (typeof d.id !== "string" || !UUID_RE.test(d.id)) return;
         setOpenThread(d.id);
         setSelection(null);
         document.getElementById(`thread-${d.id}`)?.scrollIntoView({
@@ -243,17 +275,19 @@ export function ReviewClient({
     });
   }
 
-  function reply(threadId: string, body: string, reset: () => void) {
+  function reply(threadId: string, body: string, reset: () => void, fail: (msg: string) => void) {
     const fd = new FormData();
     fd.set("reviewId", reviewId);
     fd.set("threadId", threadId);
     fd.set("body", body);
     startTransition(async () => {
       const res = await addMessage(fd);
-      if (!res?.error) {
-        reset();
-        router.refresh();
+      if (res?.error) {
+        fail(res.error);
+        return;
       }
+      reset();
+      router.refresh();
     });
   }
 
@@ -623,12 +657,24 @@ function ThreadCard({
   isOpen: boolean;
   pending: boolean;
   onFocus: () => void;
-  onReply: (id: string, body: string, reset: () => void) => void;
+  onReply: (id: string, body: string, reset: () => void, fail: (msg: string) => void) => void;
   onMark: (id: string, status: string) => void;
   onDelete: (id: string) => void;
   onDeleteMessage: (id: string) => void;
 }) {
   const [draft, setDraft] = useState("");
+  const [replyError, setReplyError] = useState<string | null>(null);
+  const send = () => {
+    const text = draft.trim();
+    if (!text) return;
+    setReplyError(null);
+    onReply(
+      thread.id,
+      text,
+      () => setDraft(""),
+      (msg) => setReplyError(msg)
+    );
+  };
   const [confirming, setConfirming] = useState(false);
   const mine = thread.created_by === userId;
   const changed =
@@ -709,21 +755,20 @@ function ThreadCard({
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && draft.trim()) {
-                  onReply(thread.id, draft.trim(), () => setDraft(""));
-                }
+                if (e.key === "Enter") send();
               }}
               placeholder="Reply"
               className="min-w-0 flex-1 rounded border border-white/15 bg-charcoal-dark px-2 py-1.5 text-xs text-sand outline-none placeholder:text-grey-muted focus:border-blue-accent"
             />
             <button
-              onClick={() => draft.trim() && onReply(thread.id, draft.trim(), () => setDraft(""))}
+              onClick={send}
               disabled={pending}
               className="rounded bg-white/10 px-2.5 text-xs text-sand transition hover:bg-white/20 disabled:opacity-50"
             >
               Send
             </button>
           </div>
+          {replyError ? <p className="mt-1.5 text-[11px] text-red-400">{replyError}</p> : null}
 
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             {isAgency

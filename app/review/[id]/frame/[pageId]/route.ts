@@ -1,5 +1,7 @@
+import { randomBytes } from "node:crypto";
 import { createClient } from "@/lib/supabase/server";
-import { buildFrameHtml, frameCsp, frameModeFrom } from "@/lib/review/snapshot";
+import { buildFrameHtml, frameCsp, frameModeFrom, safeOriginFromRequest } from "@/lib/review/snapshot";
+import { isUuid } from "@/lib/review/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +16,7 @@ export async function GET(
   props: { params: Promise<{ id: string; pageId: string }> }
 ) {
   const params = await props.params;
+  if (!isUuid(params.id) || !isUuid(params.pageId)) return new Response("Not found.", { status: 404 });
   const supabase = await createClient();
 
   const {
@@ -37,17 +40,32 @@ export async function GET(
   const { data: ticket } = await supabase.rpc("rv_issue_asset_ticket", { p_review: params.id });
   if (!ticket) return new Response("Not found.", { status: 404 });
 
-  const host = request.headers.get("host") ?? new URL(request.url).host;
-  const origin = `${/^(localhost|127\.0\.0\.1)/.test(host) ? "http" : "https"}://${host}`;
+  /* Tickets are 64 hex characters; anything else never reaches the HTML. */
+  if (typeof ticket !== "string" || !/^[0-9a-f]{64}$/.test(ticket)) {
+    return new Response("Not found.", { status: 404 });
+  }
 
-  return new Response(buildFrameHtml(page.html, `/rv-asset/${ticket}/`, mode), {
+  /* Validated, never the raw Host header: it lands in the CSP and the HTML. */
+  const origin = safeOriginFromRequest(request);
+  /* Notes mode runs nothing but the annotator, so its two scripts carry a
+     fresh nonce and the CSP allows nothing else. */
+  const nonce = mode === "notes" ? randomBytes(16).toString("base64") : undefined;
+
+  const html = buildFrameHtml(page.html, {
+    assetPath: `/rv-asset/${ticket}/`,
+    mode,
+    parentOrigin: origin,
+    nonce,
+  });
+
+  return new Response(html, {
     headers: {
       "Content-Type": "text/html; charset=utf-8",
       /* In preview the snapshot's own scripts run, so this header is the only
          thing standing between a look at the site and a real lead landing in
          the client's inbox. It matters just as much in notes mode, where a
          stray inline handler could still try to phone home. */
-      "Content-Security-Policy": frameCsp(mode, origin),
+      "Content-Security-Policy": frameCsp(mode, origin, nonce),
       /* a snapshot is immutable for its lifetime, but it is also private */
       "Cache-Control": "private, no-store",
       "X-Frame-Options": "SAMEORIGIN",
